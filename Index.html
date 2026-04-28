@@ -1,0 +1,132 @@
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Lucianos MidiApp"/>
+<title>Lucianos MidiApp</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#060b14;color:#e2e8f0;font-family:-apple-system,'Helvetica Neue',sans-serif;max-width:430px;margin:0 auto}
+input,select,button{font-family:inherit;font-size:15px}
+input[type=time]::-webkit-calendar-picker-indicator{filter:invert(1)}
+select option{background:#1e293b}
+.card{background:#0f172a;border-radius:16px;padding:16px;margin-bottom:10px;cursor:pointer;display:flex;align-items:center;gap:14px;transition:all .2s}
+.input{width:100%;background:#1e293b;border:1px solid #334155;border-radius:10px;padding:10px 14px;color:#e2e8f0;font-size:15px;outline:none}
+.label{display:block;font-size:12px;font-weight:600;color:#64748b;margin-bottom:6px;text-transform:uppercase;letter-spacing:1px}
+.btn-pri{padding:12px 20px;border-radius:12px;border:none;cursor:pointer;font-size:15px;font-weight:700}
+.btn-sec{padding:10px 16px;border-radius:10px;border:1px solid #334155;background:none;color:#94a3b8;cursor:pointer;font-size:14px}
+.btn-del{padding:10px 14px;border-radius:10px;border:none;background:#1e293b;color:#ef4444;cursor:pointer;font-size:16px}
+.sec-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;margin-bottom:10px}
+@keyframes pulse{0%,100%{box-shadow:0 0 40px rgba(74,222,128,.25)}50%{box-shadow:0 0 80px rgba(74,222,128,.5)}}
+#app{padding-bottom:100px}
+::-webkit-scrollbar{width:0}
+</style>
+</head>
+<body><div id="app"></div>
+<script>
+var MEDS_KEY='lm-meds',LOG_KEY='lm-log';
+var meds=[],logData={},view='today',editMed=null,activeAlarm=null;
+var firedAlarms=[];
+try{meds=JSON.parse(localStorage.getItem(MEDS_KEY)||'[]')}catch(e){}
+try{logData=JSON.parse(localStorage.getItem(LOG_KEY)||'{}')}catch(e){}
+function saveMeds(){try{localStorage.setItem(MEDS_KEY,JSON.stringify(meds))}catch(e){}}
+function saveLog(){try{localStorage.setItem(LOG_KEY,JSON.stringify(logData))}catch(e){}}
+function genId(){return Math.random().toString(36).substr(2,9)}
+function todayIdx(){return(new Date().getDay()+6)%7}
+function todayKey(){return new Date().toISOString().split('T')[0]}
+var WDAYS=['Mo','Di','Mi','Do','Fr','Sa','So'];
+var WFULL=['Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag','Sonntag'];
+var INTERVALS=[{l:'Täglich',v:'daily'},{l:'Jeden 2. Tag',v:'every2'},{l:'Jeden 3. Tag',v:'every3'},{l:'Wöchentlich',v:'weekly'},{l:'Bestimmte Wochentage',v:'weekdays'}];
+var UNITS=['mg','ml','µg','Stk.','Tropfen','IE'];
+var ALARM_OPTS=[{l:'Pünktlich',v:0},{l:'5 min vorher',v:5},{l:'10 min vorher',v:10},{l:'15 min vorher',v:15},{l:'30 min vorher',v:30}];
+var COLORS=['#4ade80','#60a5fa','#f97316','#e879f9','#facc15','#fb7185','#34d399','#a78bfa'];
+function isDueToday(med){
+if(med.interval==='daily')return true;
+if(med.interval==='every2'||med.interval==='every3'){
+if(!med.startDate)return true;
+var diff=Math.floor((new Date()-new Date(med.startDate))/86400000);
+return diff%(med.interval==='every2'?2:3)===0;}
+if(med.interval==='weekly'){if(!med.startDate)return false;
+return Math.floor((new Date()-new Date(med.startDate))/86400000)%7===0;}
+if(med.interval==='weekdays')return(med.weekdays||[]).indexOf(todayIdx())>=0;
+return false;}
+function isTaken(medId,time){return!!((logData[todayKey()]||{})[medId+'_'+time])}
+function toggleTaken(medId,time){
+var k=todayKey(),ek=medId+'_'+time;
+if(!logData[k])logData[k]={};
+logData[k][ek]=!logData[k][ek];
+saveLog();render();}
+if('Notification'in window&&Notification.permission==='default')Notification.requestPermission();
+function playBeep(){try{
+var ctx=new(window.AudioContext||window.webkitAudioContext)();
+[[880,0,.15],[880,.2,.15],[1100,.4,.25]].forEach(function(x){
+var o=ctx.createOscillator(),g=ctx.createGain();
+o.connect(g);g.connect(ctx.destination);
+o.type='sine';o.frequency.value=x[0];
+g.gain.setValueAtTime(0,ctx.currentTime+x[1]);
+g.gain.linearRampToValueAtTime(.4,ctx.currentTime+x[1]+.05);
+g.gain.linearRampToValueAtTime(0,ctx.currentTime+x[1]+x[2]);
+o.start(ctx.currentTime+x[1]);o.stop(ctx.currentTime+x[1]+x[2]+.05);});}catch(e){}}
+function sendNotif(med,time){
+if(!('Notification'in window)||Notification.permission!=='granted')return;
+var n=new Notification('Zeit fuer '+med.name,{body:med.dose+' '+med.unit+' - '+time+' Uhr',tag:'med-'+med.id+'-'+time,requireInteraction:true});
+n.onclick=function(){window.focus();n.close()};}
+function checkAlarms(){
+var now=new Date(),k=todayKey(),nowM=now.getHours()*60+now.getMinutes();
+meds.forEach(function(med){
+if(!med.alarmEnabled||!isDueToday(med))return;
+(med.times||[]).forEach(function(time){
+var parts=time.split(':'),at=parseInt(parts[0])*60+parseInt(parts[1])-(med.alarmMinsBefore||0);
+var fk=k+'_'+med.id+'_'+time;
+if(isTaken(med.id,time)||firedAlarms.indexOf(fk)>=0)return;
+if(nowM>=at&&nowM<=at+2){firedAlarms.push(fk);playBeep();sendNotif(med,time);activeAlarm={med:med,time:time};render();}});})}
+setInterval(checkAlarms,10000);
+var form=resetForm();
+function resetForm(med){return{name:med?med.name||'':'',dose:med?med.dose||'':'',unit:med?med.unit||'mg':'mg',times:med?med.times||['08:00']:['08:00'],interval:med?med.interval||'daily':'daily',weekdays:med?med.weekdays||[]:[], startDate:med?med.startDate||todayKey():todayKey(),color:med?med.color||'#4ade80':'#4ade80',notes:med?med.notes||'':'',alarmEnabled:med&&med.alarmEnabled!=null?med.alarmEnabled:true,alarmMinsBefore:med&&med.alarmMinsBefore!=null?med.alarmMinsBefore:0};}
+function e(tag,attrs,children){var el=document.createElement(tag);if(attrs)Object.keys(attrs).forEach(function(k){var v=attrs[k];if(k==='style'&&typeof v==='object')Object.assign(el.style,v);else if(k==='className')el.className=v;else if(k.indexOf('on')===0)el.addEventListener(k.slice(2).toLowerCase(),v);else el.setAttribute(k,v);});if(children)children.forEach(function(c){if(c!=null&&c!==false)el.append(c)});return el;}
+function d(style,children){return e('div',{style:style},children)}
+function t(text,style){var el=document.createElement('div');el.textContent=text;if(style)Object.assign(el.style,style);return el}
+function getSchedule(){var now=new Date(),ns=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');var all=[];meds.filter(isDueToday).forEach(function(med){(med.times||[]).forEach(function(time){all.push({med:med,time:time,taken:isTaken(med.id,time)})})});all.sort(function(a,b){return a.time.localeCompare(b.time)});return{all:all,nowStr:ns,overdue:all.filter(function(s){return!s.taken&&s.time<ns}),upcoming:all.filter(function(s){return!s.taken&&s.time>=ns}),done:all.filter(function(s){return s.taken})};}
+function makeCard(s,overdue,next){var med=s.med,time=s.time,taken=s.taken;var bg=taken?'#0a1f0a':next?'#0d1a2e':'#0f172a';var bord=taken?'#16532080':overdue?'#ef444440':next?med.color+'60':'#1e293b';var iconBg=taken?'#16532040':med.color+'20';var iconBord=taken?'#4ade80':overdue?'#ef4444':med.color;var timeColor=taken?'#4ade8060':overdue?'#ef4444':med.color;var inner=d({flex:1},[t(med.name,{fontWeight:700,fontSize:'15px',color:taken?'#4ade8080':'#e2e8f0'}),t(med.dose+' '+med.unit+(med.notes?' · '+med.notes:''),{fontSize:'13px',color:taken?'#4ade8060':'#94a3b8'}),!taken&&med.alarmEnabled?t('🔔 '+(med.alarmMinsBefore>0?med.alarmMinsBefore+' min vorher':'Pünktlich'),{fontSize:'11px',color:'#64748b',marginTop:'3px'}):null,!taken&&!med.alarmEnabled?t('🔕 Kein Alarm',{fontSize:'11px',color:'#334155',marginTop:'3px'}):null].filter(Boolean));var card=e('div',{className:'card',style:{background:bg,border:'1px solid '+bord,boxShadow:next?'0 0 20px '+med.color+'20':'none'}},[d({width:'44px',height:'44px',borderRadius:'12px',flexShrink:0,background:iconBg,border:'2px solid '+iconBord,display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px'},[t(taken?'✓':overdue?'!':'💊')]),inner,d({textAlign:'right'},[t(time,{fontWeight:800,fontSize:'18px',color:timeColor}),t('Uhr',{fontSize:'11px',color:'#475569'})])]);card.addEventListener('click',function(){toggleTaken(med.id,time)});return card;}
+function buildForm(){var f=form,wrap=document.createElement('div');function field(label,child){return d({marginBottom:'16px'},[e('label',{className:'label'},[label]),child])}function inp(type,val,onChange,extra){var i=e('input',Object.assign({type:type,value:val,className:'input'},extra||{}));i.addEventListener('input',function(ev){onChange(ev.target.value)});return i}function sel(opts,val,onChange){var s=e('select',{className:'input'},opts.map(function(o){return e('option',{value:o.v!=null?o.v:o},[o.l||o])}));s.value=String(val);s.addEventListener('change',function(ev){onChange(ev.target.value)});return s}
+wrap.append(field('Medikament',inp('text',f.name,function(v){f.name=v},{placeholder:'z.B. Metformin'})));
+var doseRow=d({display:'flex',gap:'10px',marginBottom:'16px'},[d({flex:2},[e('label',{className:'label'},['Dosis']),inp('text',f.dose,function(v){f.dose=v},{placeholder:'500'})]),d({flex:1},[e('label',{className:'label'},['Einheit']),sel(UNITS,f.unit,function(v){f.unit=v})])]);wrap.append(doseRow);
+var timesWrap=d({marginBottom:'16px'},[e('label',{className:'label'},['Einnahmezeiten'])]);f.times.forEach(function(t,i){var row=d({display:'flex',gap:'8px',marginBottom:'8px'},[]);var ti=e('input',{type:'time',value:t,className:'input',style:{flex:1}});ti.addEventListener('change',function(ev){f.times[i]=ev.target.value});row.append(ti);if(f.times.length>1){var rb=e('button',{className:'btn-del'},['×']);rb.addEventListener('click',function(){f.times.splice(i,1);renderForm()});row.append(rb)}timesWrap.append(row);});var atb=e('button',{className:'btn-sec'},['+  Zeit hinzufügen']);atb.addEventListener('click',function(){f.times.push('08:00');renderForm()});timesWrap.append(atb);wrap.append(timesWrap);
+wrap.append(field('Intervall',sel(INTERVALS,f.interval,function(v){f.interval=v;renderForm()})));
+if(f.interval==='weekdays'){var wdRow=d({display:'flex',gap:'6px',flexWrap:'wrap'},[]);WDAYS.forEach(function(day,i){var active=f.weekdays.indexOf(i)>=0;var b=e('button',{style:{padding:'6px 12px',borderRadius:'8px',border:'none',cursor:'pointer',fontSize:'13px',fontWeight:600,background:active?f.color:'#1e293b',color:active?'#000':'#94a3b8'}},[day]);b.addEventListener('click',function(){var idx=f.weekdays.indexOf(i);idx>=0?f.weekdays.splice(idx,1):f.weekdays.push(i);renderForm()});wdRow.append(b);});wrap.append(d({marginBottom:'16px'},[e('label',{className:'label'},['Wochentage']),wdRow]));}
+if(f.interval==='every2'||f.interval==='every3'||f.interval==='weekly'){wrap.append(field('Startdatum',inp('date',f.startDate,function(v){f.startDate=v})));}
+var colorRow=d({display:'flex',gap:'8px',flexWrap:'wrap'},[]);COLORS.forEach(function(c){var dot=d({width:'28px',height:'28px',borderRadius:'50%',background:c,cursor:'pointer',border:f.color===c?'3px solid #fff':'3px solid transparent'},[]);dot.addEventListener('click',function(){f.color=c;renderForm()});colorRow.append(dot);});wrap.append(d({marginBottom:'16px'},[e('label',{className:'label'},['Farbe']),colorRow]));
+wrap.append(field('Notizen (optional)',inp('text',f.notes,function(v){f.notes=v},{placeholder:'z.B. mit Mahlzeit'})));
+var alarmBox=d({marginBottom:'20px',background:'#060b14',borderRadius:'12px',padding:'16px',border:'1px solid #1e293b'},[]);var toggle=d({width:'48px',height:'26px',borderRadius:'13px',cursor:'pointer',position:'relative',transition:'background .25s',background:f.alarmEnabled?f.color:'#1e293b'},[d({position:'absolute',top:'3px',left:f.alarmEnabled?'25px':'3px',width:'20px',height:'20px',borderRadius:'50%',background:'#fff',transition:'left .25s',boxShadow:'0 1px 4px #0006'},[])]);toggle.addEventListener('click',function(){f.alarmEnabled=!f.alarmEnabled;renderForm()});alarmBox.append(d({display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:f.alarmEnabled?'14px':'0'},[d({},[t('🔔 Alarm',{fontWeight:700,fontSize:'14px',color:'#e2e8f0'}),t('Ton & Erinnerung bei Einnahmezeit',{fontSize:'12px',color:'#64748b',marginTop:'2px'})]),toggle]));
+if(f.alarmEnabled){var optRow=d({display:'flex',gap:'6px',flexWrap:'wrap'},[]);ALARM_OPTS.forEach(function(o){var b=e('button',{style:{padding:'7px 13px',borderRadius:'8px',border:'none',cursor:'pointer',fontSize:'12px',fontWeight:600,background:f.alarmMinsBefore===o.v?f.color:'#1e293b',color:f.alarmMinsBefore===o.v?'#000':'#94a3b8'}},[o.l]);b.addEventListener('click',function(){f.alarmMinsBefore=o.v;renderForm()});optRow.append(b);});alarmBox.append(d({},[e('label',{className:'label'},['Wann erinnern?']),optRow]));}
+wrap.append(alarmBox);
+var saveBtn=e('button',{className:'btn-pri',style:{background:f.color,color:'#000'}},['Speichern']);saveBtn.addEventListener('click',function(){if(!f.name.trim()||!f.dose.trim()||!f.times.length)return;var data=Object.assign({},f,{times:f.times.slice().sort()});if(view==='edit'&&editMed){meds=meds.map(function(m){return m.id===editMed.id?Object.assign({},data,{id:editMed.id}):m})}else{meds.push(Object.assign({},data,{id:genId()}))}saveMeds();editMed=null;view='meds';render();});
+var cancelBtn=e('button',{className:'btn-sec'},['Abbrechen']);cancelBtn.addEventListener('click',function(){editMed=null;view='meds';render()});
+wrap.append(d({display:'flex',gap:'10px'},[saveBtn,cancelBtn]));return wrap;}
+function renderForm(){var c=document.getElementById('content');if(c){c.innerHTML='';c.append(buildForm())}}
+function render(){
+var app=document.getElementById('app');app.innerHTML='';
+var now=new Date(),sched=getSchedule();
+var headerTitle=view==='today'?'Lucianos MidiApp':view==='meds'?'Meine Medikamente':view==='add'?'Neues Medikament':'Bearbeiten';
+var header=d({background:'linear-gradient(135deg,#0f172a 0%,#1a1040 100%)',padding:'52px 24px 20px',position:'sticky',top:'0',zIndex:10,borderBottom:'1px solid #1e293b'},[t(WFULL[todayIdx()]+', '+now.toLocaleDateString('de-DE',{day:'2-digit',month:'long'}),{fontSize:'12px',color:'#64748b',fontWeight:600,letterSpacing:'2px',textTransform:'uppercase',marginBottom:'4px'}),t(headerTitle,{fontSize:'28px',fontWeight:800,letterSpacing:'-1px'})]);
+if(view==='today'){var sub=sched.upcoming.length>0?'Nächste Einnahme: '+sched.upcoming[0].time+' Uhr':sched.done.length===sched.all.length&&sched.all.length>0?'✓ Alle Einnahmen erledigt':'Keine Einnahmen heute';header.append(t(sub,{marginTop:'6px',fontSize:'14px',color:'#64748b'}));}
+app.append(header);
+var content=d({padding:'20px 16px'},[]);content.id='content';
+if(view==='today'){if(!sched.all.length)content.append(d({textAlign:'center',padding:'60px 20px',color:'#334155'},[t('💊',{fontSize:'48px',marginBottom:'12px'}),t('Heute keine Einnahmen',{fontSize:'16px',fontWeight:600}),t('Füge Medikamente hinzu',{fontSize:'13px',marginTop:'6px'})]));if(sched.overdue.length){var sec=d({marginBottom:'24px'},[d({className:'sec-head',style:{color:'#ef4444'}},['⚠️  Überfällig'])]);sched.overdue.forEach(function(s){sec.append(makeCard(s,true,false))});content.append(sec)}if(sched.upcoming.length){var sec2=d({marginBottom:'24px'},[d({className:'sec-head',style:{color:'#60a5fa'}},['⏰  Ausstehend'])]);sched.upcoming.forEach(function(s,i){sec2.append(makeCard(s,false,i===0))});content.append(sec2)}if(sched.done.length){var sec3=d({marginBottom:'24px'},[d({className:'sec-head',style:{color:'#4ade80'}},['✓  Erledigt'])]);sched.done.forEach(function(s){sec3.append(makeCard(s,false,false))});content.append(sec3)}}
+else if(view==='meds'){var addBtn=e('button',{className:'btn-pri',style:{background:'#4ade80',color:'#000',width:'100%',marginBottom:'20px'}},['+  Neues Medikament']);addBtn.addEventListener('click',function(){form=resetForm();view='add';render()});content.append(addBtn);if(!meds.length)content.append(d({textAlign:'center',padding:'40px',color:'#334155'},[t('📋',{fontSize:'40px',marginBottom:'8px'}),t('Noch keine Medikamente',{fontWeight:600})]));meds.forEach(function(med){var card=d({background:'#0f172a',borderRadius:'16px',padding:'18px',marginBottom:'12px',border:'1px solid '+med.color+'33'},[]);var info=d({},[d({display:'flex',alignItems:'center',gap:'10px',marginBottom:'4px'},[d({width:'10px',height:'10px',borderRadius:'50%',background:med.color,flexShrink:0},[]),t(med.name,{fontWeight:700,fontSize:'16px'})]),t(med.dose+' '+med.unit+' · '+((INTERVALS.filter(function(i){return i.v===med.interval})[0])||{l:'?'}).l,{fontSize:'14px',color:'#94a3b8',marginLeft:'20px'}),t((med.times||[]).join(' · ')+' Uhr',{fontSize:'13px',color:'#64748b',marginLeft:'20px',marginTop:'4px'})]);if(med.notes)info.append(t(med.notes,{fontSize:'13px',color:'#4ade80',marginLeft:'20px',marginTop:'4px',fontStyle:'italic'}));info.append(t(med.alarmEnabled?'🔔 '+(med.alarmMinsBefore>0?med.alarmMinsBefore+' min vorher':'Pünktlich'):'🔕 Kein Alarm',{fontSize:'12px',color:med.alarmEnabled?'#64748b':'#334155',marginLeft:'20px',marginTop:'4px'}));var eb=e('button',{style:{background:'#1e293b',border:'none',borderRadius:'8px',color:'#94a3b8',padding:'6px 10px',cursor:'pointer',fontSize:'14px'}},['✎']);eb.addEventListener('click',function(){editMed=med;form=resetForm(med);view='edit';render()});var db=e('button',{style:{background:'#1e293b',border:'none',borderRadius:'8px',color:'#ef4444',padding:'6px 10px',cursor:'pointer',fontSize:'14px'}},['✕']);db.addEventListener('click',function(){meds=meds.filter(function(m){return m.id!==med.id});saveMeds();render()});card.append(d({display:'flex',justifyContent:'space-between',alignItems:'flex-start'},[info,d({display:'flex',gap:'8px'},[eb,db])]));content.append(card);});}
+else if(view==='add'||view==='edit'){content.append(buildForm());}
+app.append(content);
+var nav=d({position:'fixed',bottom:'0',left:'50%',transform:'translateX(-50%)',width:'100%',maxWidth:'430px',background:'rgba(6,11,20,0.95)',backdropFilter:'blur(12px)',borderTop:'1px solid #1e293b',display:'flex',padding:'12px 0 34px'},[]);
+[{id:'today',icon:'💊',label:'Heute',badge:sched.overdue.length},{id:'meds',icon:'📋',label:'Medikamente',badge:0}].forEach(function(tab){var btn=d({flex:1,cursor:'pointer',padding:'8px 0',color:view===tab.id?'#4ade80':'#475569',display:'flex',flexDirection:'column',alignItems:'center',gap:'4px',position:'relative'},[t(tab.icon,{fontSize:'22px'}),t(tab.label,{fontSize:'11px',fontWeight:600})]);if(tab.badge>0)btn.append(d({position:'absolute',top:'4px',right:'30%',background:'#ef4444',color:'#fff',borderRadius:'50%',width:'16px',height:'16px',fontSize:'10px',display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700},[String(tab.badge)]));btn.addEventListener('click',function(){view=tab.id;render()});nav.append(btn);});
+app.append(nav);
+if(activeAlarm){var med=activeAlarm.med,atime=activeAlarm.time;var overlay=d({position:'fixed',inset:'0',background:'rgba(0,0,0,0.88)',zIndex:100,display:'flex',alignItems:'center',justifyContent:'center',padding:'24px'},[]);var box=d({background:'#0f172a',borderRadius:'24px',padding:'32px',width:'100%',maxWidth:'360px',border:'2px solid '+med.color,textAlign:'center',animation:'pulse 1s ease-in-out infinite'},[t('🔔',{fontSize:'52px',marginBottom:'12px'}),t(med.name,{fontSize:'22px',fontWeight:800,marginBottom:'6px'}),t(atime+' Uhr',{fontSize:'32px',fontWeight:900,color:med.color,marginBottom:'4px'}),t(med.dose+' '+med.unit,{fontSize:'16px',color:'#94a3b8',marginBottom:'6px'})]);if(med.notes)box.append(t(med.notes,{fontSize:'14px',color:'#4ade80',marginBottom:'8px',fontStyle:'italic'}));var lr=e('button',{style:{flex:1,padding:'14px 0',borderRadius:'14px',border:'1px solid #334155',background:'none',color:'#94a3b8',fontWeight:700,fontSize:'15px',cursor:'pointer'}},['Später']);lr.addEventListener('click',function(){activeAlarm=null;render()});var tk=e('button',{style:{flex:2,padding:'14px 0',borderRadius:'14px',border:'none',background:med.color,color:'#000',fontWeight:800,fontSize:'15px',cursor:'pointer'}},['✓ Eingenommen']);tk.addEventListener('click',function(){toggleTaken(med.id,atime);activeAlarm=null;render()});box.append(d({display:'flex',gap:'12px',marginTop:'24px'},[lr,tk]));overlay.append(box);app.append(overlay);}}
+render();
+</script>
+</body>
+</html>
+
+
